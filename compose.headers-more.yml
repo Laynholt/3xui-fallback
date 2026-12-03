@@ -1,12 +1,9 @@
+# Optional module overlay: mounts only the headers-more .so.
+# Enable via sites/main/*.conf (load_module) and sites/http/*.conf (more_clear_headers)
+# so the repository nginx.conf template remains the single source of truth.
 services:
   nginx:
     volumes:
-      - type: bind
-        source: ${NGINX_HEADERS_MORE_DIR:?set the absolute candidate directory}/nginx.conf
-        target: /etc/nginx/templates/nginx.conf.template
-        read_only: true
-        bind:
-          create_host_path: false
       - type: bind
         source: ${NGINX_HEADERS_MORE_DIR:?set the absolute candidate directory}/ngx_http_headers_more_filter_module.so
         target: /etc/nginx/ngx_http_headers_more_filter_module.so

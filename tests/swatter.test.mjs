@@ -116,3 +116,13 @@ test('configured trailing prefixes redact descendants and host is fixed and vali
         assert.equal(event('/a', {swatter_host: host}).host, '');
     }
 });
+
+test('nginx route hint classifies custom subscription hooks without leaking tokens', () => {
+    const record = event('/custom-hook/SECRET-TOKEN', {swatter_route_class: 'subscription'});
+    assert.equal(record.route_class, 'subscription');
+    assert.equal(record.uri, '/_subscription');
+    assert.equal(record.path_hash, hash('/_subscription'));
+    assert.doesNotMatch(JSON.stringify(record), /custom-hook|SECRET/);
+    assert.equal(event('/./custom-hook/SECRET-TOKEN', {swatter_route_class: 'subscription'}).route_class, 'other');
+    assert.equal(event('/unknown', {swatter_route_class: 'bogus'}).route_class, 'public');
+});

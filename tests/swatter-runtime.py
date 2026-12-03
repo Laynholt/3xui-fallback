@@ -121,6 +121,16 @@ class Runtime(unittest.TestCase):
     def events(cls):
         return [json.loads(line) for line in (cls.logs / 'http.jsonl').read_text().splitlines()]
 
+    @classmethod
+    def wait_events(cls, expected):
+        # Nginx runs the njs log phase after flushing response bytes; multi-worker runs can lag slightly.
+        for _ in range(200):
+            records = cls.events()
+            if len(records) >= expected:
+                return records
+            time.sleep(.01)
+        return cls.events()
+
     def test_normalized_raw_paths(self):
         self.start('::1/128')
         digest = lambda path: hashlib.sha256(path.encode()).hexdigest()
@@ -128,28 +138,33 @@ class Runtime(unittest.TestCase):
             for path in ['/./private-subs/SECRET', '/a/../private-subs/SECRET',
                          '//private-subs/SECRET', '/a/%2e%2e/private-subs/SECRET',
                          '/%2fprivate-subs/SECRET']:
+                before = len(self.events())
                 self.request(path, listener)
-                record = self.events()[-1]
+                record = self.wait_events(before + 1)[-1]
                 self.assertEqual(record['path_hash'], digest('/_other'), path)
                 self.assertEqual(record['route_class'], 'other')
                 self.assertEqual(record['host'], 'example.test')
         for path in ['/./hidden-panel/login', '/a/../hidden-panel/login',
                      '//hidden-panel/login', '/a/%2e%2e/hidden-panel/login']:
+            before = len(self.events())
             self.assertEqual(self.request(path)[0], 404)
-            record = self.events()[-1]
+            record = self.wait_events(before + 1)[-1]
             self.assertTrue(record['gate_denied'], path)
             self.assertEqual(record['path_hash'], digest('/_panel'))
+        before = len(self.events())
         self.request('/_swatter_panel_denied.html')
-        self.assertFalse(self.events()[-1]['gate_denied'])
+        self.assertFalse(self.wait_events(before + 1)[-1]['gate_denied'])
+        before = len(self.events())
         with self.assertRaises(http.client.RemoteDisconnected):
             self.request('/unknown', host='attacker.test')
-        self.assertEqual(self.events()[-1]['host'], 'example.test')
+        self.assertEqual(self.wait_events(before + 1)[-1]['host'], 'example.test')
         self.docker('rm', '-f', self.container)
         self.start('127.0.0.1/32', trailing=True)
         for listener, path, alias in [(0, '/hidden-panel/SECRET', '/_panel'),
                                       (1, '/private-subs/SECRET', '/_subscription')]:
+            before = len(self.events())
             self.request(path, listener)
-            self.assertEqual(self.events()[-1]['path_hash'], digest(alias))
+            self.assertEqual(self.wait_events(before + 1)[-1]['path_hash'], digest(alias))
 
     def test_end_to_end(self):
         self.start('127.0.0.1/32')
@@ -170,7 +185,7 @@ class Runtime(unittest.TestCase):
         with self.assertRaises(http.client.RemoteDisconnected):
             self.request('/hidden-panel/health', host='forged.test')
         self.assertEqual(self.request('/hidden-panel/health', ipv6=True)[0], 404)
-        records = self.events()
+        records = self.wait_events(18)
         self.assertEqual(len(records), 18)  # Exactly one record for each completed request.
         self.assertEqual((self.logs / 'http.jsonl').stat().st_mode & 0o7, 0)
         self.assertEqual(sum(record['gate_denied'] for record in records), 1)

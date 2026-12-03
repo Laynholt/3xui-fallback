@@ -3,7 +3,7 @@ services:
     environment:
       MOSQUITO_SWATTER_EVENTS: "1"
     volumes:
-      - ${SWATTER_LOG_DIR:-./.tmp/swatter-logs}:/var/log/swatter
+      - ${SWATTER_LOG_DIR:-./swatter-logs}:/var/log/swatter
     logging:
       driver: local
       options:

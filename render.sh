@@ -15,6 +15,70 @@ $SUBS_BACKEND_HOST $SUBS_BACKEND_PORT $SUBS_BACKEND_TLS_NAME $SUBS_BACKEND_SSL_V
 
 umask 027
 
+bad_var() {
+  echo "render.sh: bad $1: $2" >&2
+  exit 1
+}
+
+# tr: a newline would let grep match one line and pass the rest into the config.
+match_re() {
+  printf '%s' "$1" | tr '\n' ' ' | grep -Eqx "$2"
+}
+
+check_port() {
+  match_re "$2" '[1-9][0-9]{0,4}' && [ "$2" -le 65535 ] || bad_var "$1" "$2"
+}
+
+check_scheme() {
+  case "$2" in
+    http|https) ;;
+    *) bad_var "$1" "$2" ;;
+  esac
+}
+
+check_verify() {
+  case "$2" in
+    on|off) ;;
+    *) bad_var "$1" "$2" ;;
+  esac
+}
+
+check_host() {
+  match_re "$2" '[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\]' || bad_var "$1" "$2"
+}
+
+check_prefix() {
+  match_re "$2" '/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*/?' || bad_var "$1" "$2"
+}
+
+# Nginx lowercases $host before `if ($host != ...)`; reject uppercase or malformed domains.
+match_re "${SITE_DOMAIN:-}" '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*' \
+  && [ "${#SITE_DOMAIN}" -le 253 ] || bad_var SITE_DOMAIN "${SITE_DOMAIN:-}"
+
+check_port PANEL_HTTPS_PORT "${PANEL_HTTPS_PORT:-}"
+check_port SUBS_HTTPS_PORT "${SUBS_HTTPS_PORT:-}"
+check_port PANEL_BACKEND_PORT "${PANEL_BACKEND_PORT:-}"
+check_port SUBS_BACKEND_PORT "${SUBS_BACKEND_PORT:-}"
+
+check_prefix PANEL_PATH_PREFIX "${PANEL_PATH_PREFIX:-}"
+check_prefix SUBS_PATH_PREFIX "${SUBS_PATH_PREFIX:-}"
+# Normalize a single trailing slash so location /prefix/ and /prefix/sponsors stay valid.
+export PANEL_PATH_PREFIX="${PANEL_PATH_PREFIX%/}"
+export SUBS_PATH_PREFIX="${SUBS_PATH_PREFIX%/}"
+
+check_scheme PANEL_BACKEND_SCHEME "${PANEL_BACKEND_SCHEME:-}"
+check_scheme SUBS_BACKEND_SCHEME "${SUBS_BACKEND_SCHEME:-}"
+check_host PANEL_BACKEND_HOST "${PANEL_BACKEND_HOST:-}"
+check_host SUBS_BACKEND_HOST "${SUBS_BACKEND_HOST:-}"
+
+export PANEL_BACKEND_TLS_NAME="${PANEL_BACKEND_TLS_NAME:-$PANEL_BACKEND_HOST}"
+export SUBS_BACKEND_TLS_NAME="${SUBS_BACKEND_TLS_NAME:-$SUBS_BACKEND_HOST}"
+match_re "$PANEL_BACKEND_TLS_NAME" '[A-Za-z0-9._:-]+|\[[0-9A-Fa-f:.]+\]' || bad_var PANEL_BACKEND_TLS_NAME "$PANEL_BACKEND_TLS_NAME"
+match_re "$SUBS_BACKEND_TLS_NAME" '[A-Za-z0-9._:-]+|\[[0-9A-Fa-f:.]+\]' || bad_var SUBS_BACKEND_TLS_NAME "$SUBS_BACKEND_TLS_NAME"
+
+check_verify PANEL_BACKEND_SSL_VERIFY "${PANEL_BACKEND_SSL_VERIFY:-}"
+check_verify SUBS_BACKEND_SSL_VERIFY "${SUBS_BACKEND_SSL_VERIFY:-}"
+
 # PANEL_ALLOWED_CIDR is a space-separated list; each token becomes one allow line.
 # Validate every token so a value like "1.2.3.4; allow all" cannot inject directives.
 set -f
@@ -36,17 +100,26 @@ printf '%s' "$panel_allow" > /etc/nginx/panel-allow.conf
 
 # Optional second subscription prefix (e.g. for JSON subscriptions); empty means off.
 if [ -n "${SUBS_JSON_PATH_PREFIX:-}" ]; then
-  # tr: a newline would let grep match one line and pass the rest into the config.
-  if ! printf '%s' "$SUBS_JSON_PATH_PREFIX" | tr '\n' ' ' | grep -Eqx '/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*' \
+  if ! match_re "$SUBS_JSON_PATH_PREFIX" '/[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*' \
     || [ "$SUBS_JSON_PATH_PREFIX" = "$SUBS_PATH_PREFIX" ] || [ "$SUBS_JSON_PATH_PREFIX/" = "$SUBS_PATH_PREFIX" ]; then
-    echo "render.sh: bad SUBS_JSON_PATH_PREFIX: $SUBS_JSON_PATH_PREFIX" >&2
-    exit 1
+    bad_var SUBS_JSON_PATH_PREFIX "$SUBS_JSON_PATH_PREFIX"
   fi
   printf 'location %s/ {\n    set $subs_forwarded_prefix %s;\n    include /etc/nginx/subs-proxy.conf;\n}\n' \
     "$SUBS_JSON_PATH_PREFIX" "$SUBS_JSON_PATH_PREFIX" > /etc/nginx/subs-json.conf
 else
   : > /etc/nginx/subs-json.conf
 fi
+
+cat > /etc/nginx/error-pages.conf <<'EOF'
+error_page 400 /400.html;
+error_page 401 /401.html;
+error_page 404 /404.html;
+error_page 405 /405.html;
+error_page 500 /500.html;
+error_page 502 /502.html;
+error_page 503 /503.html;
+error_page 504 /504.html;
+EOF
 
 mkdir -p /var/log/swatter
 if [ "${MOSQUITO_SWATTER_EVENTS:-0}" = 1 ]; then
@@ -59,8 +132,6 @@ else
   ln -sf /dev/stderr /var/log/nginx/subs_error.log
 fi
 
-export PANEL_BACKEND_TLS_NAME="${PANEL_BACKEND_TLS_NAME:-$PANEL_BACKEND_HOST}"
-export SUBS_BACKEND_TLS_NAME="${SUBS_BACKEND_TLS_NAME:-$SUBS_BACKEND_HOST}"
 # Anything but 1 is off; the value goes into a quoted map key.
 [ "${PANEL_HIDE_SPONSORS:-}" = 1 ] || PANEL_HIDE_SPONSORS=0
 export PANEL_HIDE_SPONSORS

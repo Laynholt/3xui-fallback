@@ -1,60 +1,22 @@
 #!/usr/bin/env bash
 set -u -o pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-mkdir -p "$ROOT_DIR/.tmp"
-export TMPDIR="$ROOT_DIR/.tmp" TEMP="$ROOT_DIR/.tmp" TMP="$ROOT_DIR/.tmp"
-TMP_DIR="$(mktemp -d)"
-NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598}"
-SITE_DOMAIN="${SITE_DOMAIN:-example.test}"
+START_MOCK_UPSTREAM=0
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 ATTACKER_HOST="${ATTACKER_HOST:-attacker.example}"
-PANEL_ALLOWED_CIDR="${PANEL_ALLOWED_CIDR:-127.0.0.1/32}"
-PANEL_PATH_PREFIX="${PANEL_PATH_PREFIX:-/panel}"
-SUBS_PATH_PREFIX="${SUBS_PATH_PREFIX:-/subs}"
-PANEL_HTTPS_PORT="${PANEL_HTTPS_PORT:-$((28100 + RANDOM % 1000))}"
-SUBS_HTTPS_PORT="${SUBS_HTTPS_PORT:-$((29100 + RANDOM % 1000))}"
-UPSTREAM_PORT="${TEST_UPSTREAM_PORT:-$((30100 + RANDOM % 1000))}"
 NGINX_CONTAINER="3xui-fallback-findings-test-${PANEL_HTTPS_PORT}-${SUBS_HTTPS_PORT}"
 FAILURES=0
-
-cleanup() {
-  docker rm -f "$NGINX_CONTAINER" >/dev/null 2>&1 || true
-  if [[ -n "${UPSTREAM_PID:-}" ]]; then
-    kill "$UPSTREAM_PID" >/dev/null 2>&1 || true
-    wait "$UPSTREAM_PID" >/dev/null 2>&1 || true
-  fi
-  rm -rf "$TMP_DIR"
-}
-trap cleanup EXIT
 
 fail() {
   echo "FAIL: $*" >&2
   FAILURES=$((FAILURES + 1))
 }
 
-openssl req \
-  -x509 \
-  -newkey rsa:2048 \
-  -sha256 \
-  -days 1 \
-  -nodes \
-  -keyout "$TMP_DIR/frontend-privkey.pem" \
-  -out "$TMP_DIR/frontend-fullchain.pem" \
-  -subj "/CN=$SITE_DOMAIN" \
-  -addext "subjectAltName=DNS:$SITE_DOMAIN" \
-  >/dev/null 2>&1 || exit 1
-
 render_config() {
   docker run \
     --rm \
     --network none \
-    -e "MOSQUITO_SWATTER_EVENTS=0" \
-    -e "SITE_DOMAIN=$SITE_DOMAIN" \
-    -e "PANEL_HTTPS_PORT=$PANEL_HTTPS_PORT" \
-    -e "SUBS_HTTPS_PORT=$SUBS_HTTPS_PORT" \
-    -e "PANEL_ALLOWED_CIDR=$PANEL_ALLOWED_CIDR" \
-    -e "PANEL_PATH_PREFIX=$PANEL_PATH_PREFIX" \
-    -e "SUBS_PATH_PREFIX=$SUBS_PATH_PREFIX" \
+    "${NGINX_ARGS[@]}" \
     -e "PANEL_BACKEND_SCHEME=https" \
     -e "PANEL_BACKEND_HOST=panel-backend.test" \
     -e "PANEL_BACKEND_PORT=9443" \
@@ -68,12 +30,6 @@ render_config() {
     --add-host panel-backend.test:127.0.0.1 \
     --add-host subs-backend.test:127.0.0.1 \
     -e "RENDER_ONLY=1" \
-    -v "$ROOT_DIR/render.sh:/etc/nginx/render.sh:ro" \
-    -v "$ROOT_DIR/swatter.js:/etc/nginx/swatter.js:ro" \
-    -v "$ROOT_DIR/nginx.conf:/etc/nginx/templates/nginx.conf.template:ro" \
-    -v "$ROOT_DIR/subs-proxy.conf:/etc/nginx/templates/subs-proxy.conf.template:ro" \
-    -v "$TMP_DIR/frontend-fullchain.pem:/etc/nginx/certs/fullchain.pem:ro" \
-    -v "$TMP_DIR/frontend-privkey.pem:/etc/nginx/certs/privkey.pem:ro" \
     "$NGINX_IMAGE" \
     /bin/sh -c "/bin/sh /etc/nginx/render.sh >/dev/null && sed -e '\\|include /etc/nginx/panel-allow.conf;|{r /etc/nginx/panel-allow.conf' -e 'd;}' -e '\\|include /etc/nginx/subs-proxy.conf;|{r /etc/nginx/subs-proxy.conf' -e 'd;}' /etc/nginx/nginx.conf" \
     > "$TMP_DIR/rendered-nginx.conf"
@@ -320,69 +276,29 @@ stop_upstream() {
   fi
 }
 
-start_nginx() {
+start_findings_nginx() {
   local backend_scheme="$1"
   local backend_tls_name="${2:-127.0.0.1}"
   local trusted_ca="${3:-}"
   local ssl_verify="${4:-on}"
-  local ca_volume=()
+  local extra_args=(
+    -e "PANEL_ALLOWED_CIDR=$PANEL_ALLOWED_CIDR"
+    -e "PANEL_BACKEND_SCHEME=$backend_scheme"
+    -e "PANEL_BACKEND_TLS_NAME=$backend_tls_name"
+    -e "PANEL_BACKEND_SSL_VERIFY=$ssl_verify"
+    -e "SUBS_BACKEND_SCHEME=$backend_scheme"
+    -e "SUBS_BACKEND_TLS_NAME=$backend_tls_name"
+    -e "SUBS_BACKEND_SSL_VERIFY=$ssl_verify"
+  )
 
   if [[ -n "$trusted_ca" ]]; then
-    ca_volume=(-v "$trusted_ca:/etc/ssl/certs/ca-certificates.crt:ro")
+    extra_args+=(-v "$trusted_ca:/etc/ssl/certs/ca-certificates.crt:ro")
   fi
 
-  docker rm -f "$NGINX_CONTAINER" >/dev/null 2>&1 || true
-  docker run \
-    -d \
-    --rm \
-    --name "$NGINX_CONTAINER" \
-    --network host \
-    -e "MOSQUITO_SWATTER_EVENTS=0" \
-    -e "SITE_DOMAIN=$SITE_DOMAIN" \
-    -e "PANEL_HTTPS_PORT=$PANEL_HTTPS_PORT" \
-    -e "SUBS_HTTPS_PORT=$SUBS_HTTPS_PORT" \
-    -e "PANEL_ALLOWED_CIDR=$PANEL_ALLOWED_CIDR" \
-    -e "PANEL_PATH_PREFIX=$PANEL_PATH_PREFIX" \
-    -e "SUBS_PATH_PREFIX=$SUBS_PATH_PREFIX" \
-    -e "PANEL_BACKEND_SCHEME=$backend_scheme" \
-    -e "PANEL_BACKEND_HOST=127.0.0.1" \
-    -e "PANEL_BACKEND_PORT=$UPSTREAM_PORT" \
-    -e "PANEL_BACKEND_TLS_NAME=$backend_tls_name" \
-    -e "PANEL_BACKEND_SSL_VERIFY=$ssl_verify" \
-    -e "SUBS_BACKEND_SCHEME=$backend_scheme" \
-    -e "SUBS_BACKEND_HOST=127.0.0.1" \
-    -e "SUBS_BACKEND_PORT=$UPSTREAM_PORT" \
-    -e "SUBS_BACKEND_TLS_NAME=$backend_tls_name" \
-    -e "SUBS_BACKEND_SSL_VERIFY=$ssl_verify" \
-    -v "$ROOT_DIR/render.sh:/etc/nginx/render.sh:ro" \
-    -v "$ROOT_DIR/swatter.js:/etc/nginx/swatter.js:ro" \
-    -v "$ROOT_DIR/nginx.conf:/etc/nginx/templates/nginx.conf.template:ro" \
-    -v "$ROOT_DIR/subs-proxy.conf:/etc/nginx/templates/subs-proxy.conf.template:ro" \
-    -v "$ROOT_DIR/html:/usr/share/nginx/html:ro" \
-    -v "$TMP_DIR/frontend-fullchain.pem:/etc/nginx/certs/fullchain.pem:ro" \
-    -v "$TMP_DIR/frontend-privkey.pem:/etc/nginx/certs/privkey.pem:ro" \
-    "${ca_volume[@]}" \
-    "$NGINX_IMAGE" \
-    /bin/sh /etc/nginx/render.sh \
-    >/dev/null || {
-      fail "nginx container failed to start"
-      return 1
-    }
-
-  for _ in {1..80}; do
-    if curl -ksS -H "Host: $SITE_DOMAIN" "https://127.0.0.1:$PANEL_HTTPS_PORT/" >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 0.1
-  done
-
-  fail "nginx test container did not become ready"
-  docker logs "$NGINX_CONTAINER" >&2 || true
-  return 1
-}
-
-stop_nginx() {
-  docker rm -f "$NGINX_CONTAINER" >/dev/null 2>&1 || true
+  start_nginx "$NGINX_CONTAINER" "${extra_args[@]}" || {
+    fail "nginx test container did not become ready"
+    return 1
+  }
 }
 
 request_headers() {
@@ -521,7 +437,7 @@ assert_panel_access_gate_config
 assert_forwarded_for_sanitized
 
 start_http_upstream
-if wait_for_upstream http && start_nginx http; then
+if wait_for_upstream http && start_findings_nginx http; then
   assert_attacker_host_not_reflected "$PANEL_HTTPS_PORT" "$PANEL_PATH_PREFIX/redirect"
   assert_attacker_host_not_reflected "$SUBS_HTTPS_PORT" "$SUBS_PATH_PREFIX/redirect"
   assert_canonical_redirect "$PANEL_HTTPS_PORT" "$PANEL_PATH_PREFIX/redirect"
@@ -532,7 +448,7 @@ if wait_for_upstream http && start_nginx http; then
   assert_panel_slash_redirect_for_allowed_client
 fi
 stop_nginx
-if PANEL_ALLOWED_CIDR=192.0.2.0/24 start_nginx http; then
+if PANEL_ALLOWED_CIDR=192.0.2.0/24 start_findings_nginx http; then
   assert_panel_hidden_from_denied_client "$PANEL_PATH_PREFIX"
   assert_panel_hidden_from_denied_client "$PANEL_PATH_PREFIX/"
   assert_panel_hidden_from_denied_client "$PANEL_PATH_PREFIX/health"
@@ -541,7 +457,7 @@ stop_nginx
 stop_upstream
 
 start_tls_upstream
-if wait_for_upstream https && start_nginx https; then
+if wait_for_upstream https && start_findings_nginx https; then
   assert_untrusted_tls_upstream_blocked "$PANEL_HTTPS_PORT" "$PANEL_PATH_PREFIX/health"
   assert_untrusted_tls_upstream_blocked "$SUBS_HTTPS_PORT" "$SUBS_PATH_PREFIX/health"
 fi
@@ -549,7 +465,7 @@ stop_nginx
 stop_upstream
 
 start_tls_upstream
-if wait_for_upstream https && start_nginx https 127.0.0.1 "" off; then
+if wait_for_upstream https && start_findings_nginx https 127.0.0.1 "" off; then
   assert_untrusted_tls_upstream_allowed_when_verify_off "$PANEL_HTTPS_PORT" "$PANEL_PATH_PREFIX/health"
   assert_untrusted_tls_upstream_allowed_when_verify_off "$SUBS_HTTPS_PORT" "$SUBS_PATH_PREFIX/health"
 fi
@@ -557,7 +473,7 @@ stop_nginx
 stop_upstream
 
 start_trusted_tls_upstream
-if wait_for_upstream https && start_nginx https "$SITE_DOMAIN" "$TMP_DIR/upstream-ca.pem"; then
+if wait_for_upstream https && start_findings_nginx https "$SITE_DOMAIN" "$TMP_DIR/upstream-ca.pem"; then
   assert_https_proxy_still_works "$PANEL_HTTPS_PORT" "$PANEL_PATH_PREFIX/health"
   assert_https_proxy_still_works "$SUBS_HTTPS_PORT" "$SUBS_PATH_PREFIX/health"
 fi

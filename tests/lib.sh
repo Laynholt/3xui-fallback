@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$ROOT_DIR/.tmp"
 export TMPDIR="$ROOT_DIR/.tmp" TEMP="$ROOT_DIR/.tmp" TMP="$ROOT_DIR/.tmp"
 TMP_DIR="$(mktemp -d)"
-NGINX_IMAGE="${NGINX_IMAGE:-nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598}"
+NGINX_IMAGE="${NGINX_IMAGE:-$(awk '/^[[:space:]]*image:[[:space:]]+/ { sub(/\r$/, "", $2); print $2; exit }' "$ROOT_DIR/docker-compose.yml")}"
 SITE_DOMAIN="${SITE_DOMAIN:-example.test}"
 PANEL_ALLOWED_CIDR="${PANEL_ALLOWED_CIDR:-127.0.0.1/32}"
 PANEL_PATH_PREFIX="${PANEL_PATH_PREFIX:-/panel}"
@@ -49,6 +49,7 @@ openssl req \
   -addext "subjectAltName=DNS:$SITE_DOMAIN" \
   >/dev/null 2>&1
 
+if [[ "${START_MOCK_UPSTREAM:-1}" == "1" ]]; then
 python3 - "$UPSTREAM_PORT" "$UPSTREAM_PATHS" <<'PY' &
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -62,6 +63,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/plain")
         self.send_header("X-Seen-Forwarded-Prefix", self.headers.get("X-Forwarded-Prefix", ""))
         self.send_header("X-Seen-Upgrade", self.headers.get("Upgrade", ""))
+        self.send_header("X-Seen-Request-ID", self.headers.get("X-Request-ID", ""))
         if self.path.endswith("/bigheader"):
             self.send_header("Per-App-Proxy-List", "a" * 6000)
         self.end_headers()
@@ -86,6 +88,7 @@ done
 if [[ "$upstream_ready" != "1" ]]; then
   echo "Mock upstream did not become ready on port $UPSTREAM_PORT" >&2
   exit 1
+fi
 fi
 
 NGINX_ARGS=(

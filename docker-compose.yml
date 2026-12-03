@@ -20,14 +20,22 @@ services:
       PANEL_BACKEND_HOST: "${PANEL_BACKEND_HOST}"
       PANEL_BACKEND_PORT: "${PANEL_BACKEND_PORT}"
       PANEL_BACKEND_TLS_NAME: "${PANEL_BACKEND_TLS_NAME:-}"
-      PANEL_BACKEND_SSL_VERIFY: "${PANEL_BACKEND_SSL_VERIFY:-off}"
+      PANEL_BACKEND_SSL_VERIFY: "${PANEL_BACKEND_SSL_VERIFY:-on}"
 
       SUBS_BACKEND_SCHEME: "${SUBS_BACKEND_SCHEME}"
       SUBS_BACKEND_HOST: "${SUBS_BACKEND_HOST}"
       SUBS_BACKEND_PORT: "${SUBS_BACKEND_PORT}"
       SUBS_BACKEND_TLS_NAME: "${SUBS_BACKEND_TLS_NAME:-}"
-      SUBS_BACKEND_SSL_VERIFY: "${SUBS_BACKEND_SSL_VERIFY:-off}"
+      SUBS_BACKEND_SSL_VERIFY: "${SUBS_BACKEND_SSL_VERIFY:-on}"
     command: ["/bin/sh", "/etc/nginx/render.sh"]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /run/nginx.pid && kill -0 $$(cat /run/nginx.pid)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     logging:
       driver: json-file
       options:

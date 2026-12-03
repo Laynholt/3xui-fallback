@@ -144,8 +144,8 @@ PANEL_BACKEND_SCHEME=http
 SUBS_BACKEND_SCHEME=http
 PANEL_BACKEND_TLS_NAME=127.0.0.1
 SUBS_BACKEND_TLS_NAME=127.0.0.1
-PANEL_BACKEND_SSL_VERIFY=off
-SUBS_BACKEND_SSL_VERIFY=off
+PANEL_BACKEND_SSL_VERIFY=on
+SUBS_BACKEND_SSL_VERIFY=on
 ```
 
 `PANEL_ALLOWED_CIDR` применяется только к panel proxy. Это список через пробел: каждое значение - IPv4/IPv6 адрес, CIDR или `all`, например `PANEL_ALLOWED_CIDR="203.0.113.0/24 198.51.100.7"`. Пустое значение или что-то другое (например, с `;`) - контейнер не запустится и напишет, какое значение плохое. Безопасный пример `127.0.0.1/32` оставляет панель доступной только локально. Для админской сети укажите ее CIDR, например `203.0.113.0/24`. Значение `all` открывает панель публично и должно использоваться только если внешний firewall, VPN или другой access gate уже enforced вне этого контейнера.
@@ -162,7 +162,7 @@ PANEL_BACKEND_SCHEME=https
 
 Иначе nginx будет ходить к backend по `http`, а backend начнет отвечать `307 Temporary Redirect` на тот же внешний URL панели.
 
-Для HTTPS upstream nginx может проверять сертификат backend через CA bundle контейнера и использует `PANEL_BACKEND_TLS_NAME` / `SUBS_BACKEND_TLS_NAME` как TLS identity. Это позволяет подключаться к backend по `127.0.0.1`, но проверять сертификат по доменному имени из SAN. Например, если backend доступен на `127.0.0.1:19000`, а сертификат выпущен на `example.com`, задайте `PANEL_BACKEND_HOST=127.0.0.1`, `PANEL_BACKEND_TLS_NAME=example.com` и `PANEL_BACKEND_SSL_VERIFY=on`. Self-signed/private CA нужно доверить контейнеру. Для локального HTTPS backend с self-signed сертификатом можно оставить `PANEL_BACKEND_SSL_VERIFY=off`; для локального backend без TLS оставляйте `PANEL_BACKEND_SCHEME=http` / `SUBS_BACKEND_SCHEME=http`.
+Для HTTPS upstream nginx по умолчанию проверяет сертификат backend через CA bundle контейнера (`*_BACKEND_SSL_VERIFY=on`; для `http` опция игнорируется) и использует `PANEL_BACKEND_TLS_NAME` / `SUBS_BACKEND_TLS_NAME` как TLS identity. Это позволяет подключаться к backend по `127.0.0.1`, но проверять сертификат по доменному имени из SAN. Например, если backend доступен на `127.0.0.1:19000`, а сертификат выпущен на `example.com`, задайте `PANEL_BACKEND_HOST=127.0.0.1`, `PANEL_BACKEND_TLS_NAME=example.com` и `PANEL_BACKEND_SSL_VERIFY=on`. Self-signed/private CA нужно доверить контейнеру или явно отключить проверку (`*_BACKEND_SSL_VERIFY=off`) для локального HTTPS backend; для локального backend без TLS оставляйте `PANEL_BACKEND_SCHEME=http` / `SUBS_BACKEND_SCHEME=http`.
 
 Для страницы подписок location должен проксировать не только `/SUBS_PATH_PREFIX/<subid>`, но и вложенные пути вида `/SUBS_PATH_PREFIX/<subid>/...`, потому что `3x-ui` подгружает ассеты страницы относительно динамического `subid`. Поэтому в шаблоне nginx используется префиксный `location ${SUBS_PATH_PREFIX}/`.
 
@@ -174,8 +174,11 @@ PANEL_BACKEND_SCHEME=https
 
 Локальные дополнения конфигурации без правки `nginx.conf`. nginx подключает файлы, если они есть:
 
-- `/etc/nginx/sites/http/*.conf` - контекст `http` (например, `map`), до первого `server`;
+- `/etc/nginx/sites/main/*.conf` - верхний контекст `main` (например, `load_module`), до `events`;
+- `/etc/nginx/sites/http/*.conf` - контекст `http` (например, `map`, `more_clear_headers`), до первого `server`;
 - `/etc/nginx/sites/subs/*.conf` - контекст `server` подписок (например, дополнительные `location`).
+
+Для опционального модуля `headers-more` подключите `compose.headers-more.yml` (он монтирует только `.so`, не подменяя `nginx.conf`), загрузите модуль в `sites/main/headers-more.conf` (`load_module /etc/nginx/ngx_http_headers_more_filter_module.so;`) и разместите директивы `more_clear_headers` в `sites/http/`.
 
 Без каталога `sites/` конфигурация такая же, как раньше. `sites/` и `docker-compose.override.yml` в `.gitignore`, монтирование делается только в override:
 
@@ -218,28 +221,42 @@ docker compose -f docker-compose.yml -f compose.swatter.yml up -d
 ├── .env.example
 ├── .gitignore
 ├── README.md
+├── compose.headers-more.yml
+├── compose.swatter.yml
 ├── docker-compose.yml
 ├── nginx.conf
 ├── render.sh
 ├── subs-proxy.conf
+├── swatter.js
 ├── docs/
+│   ├── SWATTER.md
+│   ├── SWATTER-QUALIFICATION.md
 │   └── screenshots/
 │       ├── 401.png
 │       ├── 404.png
 │       ├── 502.png
 │       └── 503.png
-└── html/
-    ├── error-pages.css
-    ├── 400.html
-    ├── 401.html
-    ├── 403.html
-    ├── 404.html
-    ├── 405.html
-    ├── 500.html
-    ├── 502.html
-    ├── 503.html
-    ├── 504.html
-    └── sponsors-empty.json
+├── html/
+│   ├── error-pages.css
+│   ├── 400.html
+│   ├── 401.html
+│   ├── 403.html
+│   ├── 404.html
+│   ├── 405.html
+│   ├── 500.html
+│   ├── 502.html
+│   ├── 503.html
+│   ├── 504.html
+│   └── sponsors-empty.json
+└── tests/
+    ├── lib.sh
+    ├── edge-options.sh
+    ├── report-findings.sh
+    ├── sensitive-paths.sh
+    ├── swatter.test.mjs
+    ├── swatter-runtime.py
+    └── fixtures/
+        └── fallback-http.jsonl
 ```
 
 ## Dependency maintenance

@@ -9,4 +9,5 @@ Thumbs.db
 .tmp/
 .worktree/
 sites/
+swatter-logs/
 docker-compose.override.yml

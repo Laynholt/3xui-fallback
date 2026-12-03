@@ -2,7 +2,7 @@
 
 Enable only with `docker compose -f docker-compose.yml -f compose.swatter.yml up -d`.
 The default remains disabled. Both TLS entries write `http.jsonl` directly into
-`SWATTER_LOG_DIR` (default `./.tmp/swatter-logs`). Preserve this directory through
+`SWATTER_LOG_DIR` (default `./swatter-logs`). Preserve this directory through
 container recreation and until retention ends; do not clean it as disposable scratch.
 Mount it read-only into Guard. Guard needs no Docker socket or Docker API privileges.
 
@@ -135,7 +135,7 @@ One host logrotate owner uses rename/create plus USR1, never copytruncate.
 For an installation at `/opt/3xui-fallback` (replace with the actual path):
 
 ```text
-/opt/3xui-fallback/.tmp/swatter-logs/http.jsonl {
+/opt/3xui-fallback/swatter-logs/http.jsonl {
     daily
     maxsize 10M
     rotate 7

@@ -105,12 +105,81 @@ subs_json_prefix_bad() {
 
 sites_hooks() {
   local status
-  mkdir -p "$TMP_DIR/sites/http" "$TMP_DIR/sites/subs"
+  mkdir -p "$TMP_DIR/sites/main" "$TMP_DIR/sites/http" "$TMP_DIR/sites/subs"
+  echo 'worker_rlimit_nofile 2048;' > "$TMP_DIR/sites/main/t.conf"
   echo 'map $uri $edge_t { default 0; /hook 1; }' > "$TMP_DIR/sites/http/t.conf"
   echo 'location = /hook { return 200 "hook:$edge_t"; }' > "$TMP_DIR/sites/subs/t.conf"
   start_nginx "$NAME" -v "$TMP_DIR/sites:/etc/nginx/sites:ro" || return 1
   status="$(fetch_path "$SUBS_HTTPS_PORT" /hook "$TMP_DIR/hook")"
   [[ "$status" == 200 && "$(cat "$TMP_DIR/hook")" == hook:1 ]]
+}
+
+render_validates_vars() {
+  local err
+  for pair in \
+    "SITE_DOMAIN=Example.test" \
+    "SITE_DOMAIN=bad;domain" \
+    "PANEL_HTTPS_PORT=99999" \
+    "SUBS_HTTPS_PORT=0" \
+    "PANEL_BACKEND_SCHEME=ftp" \
+    "SUBS_BACKEND_SSL_VERIFY=maybe" \
+    "PANEL_PATH_PREFIX=/panel;return 200;" \
+    "SUBS_PATH_PREFIX=no-slash"; do
+    local key="${pair%%=*}"
+    if err="$(render_only -e "$pair" 2>&1 >/dev/null)"; then
+      echo "render accepted $pair" >&2
+      return 1
+    fi
+    if ! grep -q "bad $key" <<< "$err"; then
+      echo "no bad $key error for '$pair': $err" >&2
+      return 1
+    fi
+  done
+}
+
+trailing_slash_prefix_normalized() {
+  local status
+  start_nginx "$NAME" -e "PANEL_PATH_PREFIX=/panel/" -e "SUBS_PATH_PREFIX=/subs/" -e PANEL_HIDE_SPONSORS=1 || return 1
+  status="$(fetch_path "$PANEL_HTTPS_PORT" /panel/health "$TMP_DIR/trail-panel")"
+  [[ "$status" == 200 ]] && grep -q LEAKED_ENV_CANARY "$TMP_DIR/trail-panel" || return 1
+  status="$(fetch_path "$PANEL_HTTPS_PORT" /panel/sponsors "$TMP_DIR/trail-sponsors")"
+  [[ "$status" == 200 ]] && printf '%s' "$SPONSORS_STUB" | cmp -s - "$TMP_DIR/trail-sponsors" || return 1
+  status="$(fetch_path "$SUBS_HTTPS_PORT" /subs/health "$TMP_DIR/trail-subs")"
+  [[ "$status" == 200 ]] && grep -q LEAKED_ENV_CANARY "$TMP_DIR/trail-subs"
+}
+
+request_id_forwarded() {
+  local status req_id
+  start_nginx "$NAME" || return 1
+  status="$(fetch_panel "$PANEL_PATH_PREFIX/health" "$TMP_DIR/reqid-panel" /dev/null)"
+  req_id="$(header_value x-seen-request-id "$TMP_DIR/reqid-panel")"
+  [[ "$status" == 200 && -n "$req_id" ]] || return 1
+  status="$(fetch_subs_headers "$SUBS_PATH_PREFIX/health" "$TMP_DIR/reqid-subs")"
+  req_id="$(header_value x-seen-request-id "$TMP_DIR/reqid-subs")"
+  [[ "$status" == 200 && -n "$req_id" ]]
+}
+
+sites_subs_proxy_swatter_classified() {
+  local status logs
+  mkdir -p "$TMP_DIR/sites-swatter/subs"
+  cat > "$TMP_DIR/sites-swatter/subs/custom.conf" <<'EOF'
+location = /custom-ads/SECRET-TOKEN {
+    set $subs_forwarded_prefix /custom-ads;
+    include /etc/nginx/subs-proxy.conf;
+}
+EOF
+  start_nginx "$NAME" -e MOSQUITO_SWATTER_EVENTS=1 -v "$TMP_DIR/sites-swatter:/etc/nginx/sites:ro" || return 1
+  status="$(fetch_path "$SUBS_HTTPS_PORT" /custom-ads/SECRET-TOKEN "$TMP_DIR/custom-sub")"
+  [[ "$status" == 200 ]] || return 1
+  for _ in {1..30}; do
+    logs="$(docker exec "$NGINX_CONTAINER_ID" cat /var/log/swatter/http.jsonl 2>/dev/null || true)"
+    if grep -Fq '"uri":"/_subscription","status":200' <<< "$logs"; then
+      ! grep -Fq 'SECRET-TOKEN' <<< "$logs" && ! grep -Fq 'custom-ads' <<< "$logs"
+      return $?
+    fi
+    sleep 0.1
+  done
+  return 1
 }
 
 sites_absent() {
@@ -185,9 +254,10 @@ sponsors_long_prefix() {
   [[ "$status" == 200 ]] && printf '%s' "$SPONSORS_STUB" | cmp -s - "$TMP_DIR/sponsors-long"
 }
 
-for test_name in cidr_list_allows cidr_list_denies cidr_rejects_injection logs_to_stdout \
+for test_name in cidr_list_allows cidr_list_denies cidr_rejects_injection render_validates_vars logs_to_stdout \
   subs_big_header subs_json_prefix subs_json_prefix_off subs_json_prefix_bad sites_hooks sites_absent \
-  sponsors_hidden sponsors_hidden_denied sponsors_flag_normalized panel_websocket_still_proxied   sponsors_long_prefix; do
+  sites_subs_proxy_swatter_classified trailing_slash_prefix_normalized request_id_forwarded \
+  sponsors_hidden sponsors_hidden_denied sponsors_flag_normalized panel_websocket_still_proxied sponsors_long_prefix; do
   if "$test_name"; then
     echo "PASS: $test_name"
   else
